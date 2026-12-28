@@ -1,0 +1,29 @@
+{
+  "name": "vcr-sim-web",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "build": "tools/build.sh dist",
+    "stage": "tools/stage.sh",
+    "dev": "tools/stage.sh && python3 -m http.server 8000 --directory site",
+    "smoke": "node tools/smoke.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akuncadangans1tu-beep/VCR-sim-web.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/akuncadangans1tu-beep/VCR-sim-web/issues"
+  },
+  "homepage": "https://github.com/akuncadangans1tu-beep/VCR-sim-web#readme",
+  "devDependencies": {
+    "@oven/zig-linux-x64": "0.12.0-dev.1286+cc394431a"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
