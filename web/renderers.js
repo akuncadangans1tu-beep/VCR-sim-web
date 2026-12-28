@@ -11,7 +11,9 @@
 
 import { W, H } from './vcr.js';
 
+let _backendsCache = null;
 export function detectBackends() {
+  if (_backendsCache) return _backendsCache;
   const out = { webgpu: false, webgl2: false, webgl: false, cpu: true };
   try { out.webgpu = !!navigator.gpu; } catch (e) { /* ignore */ }
   try {
@@ -19,6 +21,7 @@ export function detectBackends() {
     out.webgl2 = !!c.getContext('webgl2');
     if (!out.webgl2) out.webgl = !!(c.getContext('webgl') || c.getContext('experimental-webgl'));
   } catch (e) { /* ignore */ }
+  _backendsCache = out;
   return out;
 }
 
