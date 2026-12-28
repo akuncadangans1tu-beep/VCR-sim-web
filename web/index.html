@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VCR Sim — VHS engine in your browser (WebAssembly)</title>
+<meta name="description" content="The full vcr-sim VHS engine compiled to WebAssembly. WebGPU / WebGL2 / WebGL / CPU rendering, runs anywhere.">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📼</text></svg>">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">📼</span>
+    <div>
+      <h1>VCR-SIM <span class="tag">WEB</span></h1>
+      <p class="sub">the vhs engine, compiled to WebAssembly — WebGPU · WebGL2 · WebGL · CPU</p>
+    </div>
+  </div>
+  <div class="head-right">
+    <span id="status" class="status"></span>
+    <button id="panelToggle" class="ghost-btn" title="toggle control panel">☰ panel</button>
+  </div>
+</header>
+
+<main>
+  <section id="stage">
+    <div id="stageBox">
+      <canvas id="screen" width="720" height="480"></canvas>
+      <div id="loading">LOADING TAPE…</div>
+    </div>
+    <div class="stage-bar">
+      <button id="playBtn" class="btn primary">❚❚ pause</button>
+      <span id="fps" class="mono dim"></span>
+      <span id="rendererNote" class="mono dim"></span>
+      <span class="spacer"></span>
+      <span id="diag" class="mono dim diag"></span>
+      <button id="fsBtn" class="btn" title="fullscreen">⛶</button>
+    </div>
+  </section>
+
+  <aside id="sidebar">
+    <section class="card">
+      <h2>source</h2>
+      <p class="dim small">now playing: <span id="sourceName" class="mono">built-in test signal</span></p>
+      <div class="row">
+        <label class="btn file-btn">📁 video file
+          <input id="fileInput" type="file" accept="video/*" hidden>
+        </label>
+        <button id="camBtn" class="btn">📷 webcam</button>
+        <button id="srcNoneBtn" class="btn">test signal</button>
+      </div>
+      <div class="row">
+        <label class="grow">aspect
+          <select id="aspectSel">
+            <option value="1" selected>fit (4:3)</option>
+            <option value="0">stretch</option>
+            <option value="2">fill / crop</option>
+          </select>
+        </label>
+        <label class="chk"><input type="checkbox" id="audioToggle"> VHS audio FX</label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>tape</h2>
+      <label>preset
+        <select id="presetSel"></select>
+      </label>
+      <div class="row">
+        <label class="grow">generations
+          <select id="genSel"></select>
+        </label>
+        <label class="grow">seed
+          <input id="seedInput" type="number" min="0">
+        </label>
+        <button id="seedBtn" class="btn" title="random seed">🎲</button>
+      </div>
+      <div class="row">
+        <label class="chk grow"><input type="checkbox" id="macroToggle"> macrovision</label>
+        <button id="resetBtn" class="btn">reset tweaks</button>
+      </div>
+      <label>display backend
+        <select id="rendererSel"></select>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>damage it!</h2>
+      <div class="row wrap">
+        <button class="btn dmg" data-event="mistrack">⚡ mistrack</button>
+        <button class="btn dmg" data-event="smear">🌊 smear</button>
+        <button class="btn dmg" data-event="crease">✂ crease</button>
+        <button class="btn dmg" data-event="dropouts">🔌 dropouts</button>
+      </div>
+    </section>
+
+    <div id="panels"></div>
+
+    <footer class="dim small">
+      Port of <a href="https://github.com/cheezitburger/vcr-sim-newer" target="_blank" rel="noopener">cheezitburger/vcr-sim-newer</a>.
+      Engine: C++ → wasm32-wasi (Zig). No video file? The deck generates its own test signal —
+      tweak <em>snow</em>, <em>tracking</em> and the crease panels until it looks properly knackered.
+    </footer>
+  </aside>
+</main>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
