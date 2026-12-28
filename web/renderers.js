@@ -136,8 +136,10 @@ export class GpuRenderer {
   async _init() {
     if (!navigator.gpu) throw new Error('WebGPU unavailable');
     const adapter = await navigator.gpu.requestAdapter();
+    if (this._abandoned) throw new Error('WebGPU init abandoned');
     if (!adapter) throw new Error('No WebGPU adapter');
     const device = await adapter.requestDevice();
+    if (this._abandoned) { try { device.destroy(); } catch (e) { /* ignore */ } throw new Error('WebGPU init abandoned'); }
     this.device = device;
     device.lost.then(() => { this.dead = true; });
     this.ctx = this.canvas.getContext('webgpu');
@@ -211,6 +213,7 @@ export class GpuRenderer {
     device.queue.submit([encoder.finish()]);
   }
   dispose() {
+    this._abandoned = true;
     try { this.texture.destroy(); } catch (e) { /* ignore */ }
     try { this.device.destroy(); } catch (e) { /* ignore */ }
   }

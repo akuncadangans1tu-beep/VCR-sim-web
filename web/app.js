@@ -84,12 +84,23 @@ class EngineClient {
     this.pending = new Map(); // id -> resolve
     this.onFrame = null;      // (Uint8Array) => void
     this.onDiag = null;
+    this.onProgress = null;   // (text) => void
     this.worker.onmessage = (e) => {
       const m = e.data;
       if (m.type === 'frame' && m.diag && this.onDiag) this.onDiag(m.diag);
+      if (m.type === 'progress') { if (this.onProgress) this.onProgress(m.text); return; }
       if (m.type === 'error') { console.error('engine worker:', m.message); return; }
-      const res = this.pending.get(m.id);
-      if (res) { this.pending.delete(m.id); res(m); }
+      let res = this.pending.get(m.id);
+      if (!res && m.id == null && this.pending.size) {
+        // Defensive: a reply without an id resolves the oldest request, so
+        // a protocol mismatch can never hang startup forever.
+        const first = this.pending.keys().next().value;
+        res = this.pending.get(first);
+        this.pending.delete(first);
+      } else if (res) {
+        this.pending.delete(m.id);
+      }
+      if (res) res(m);
     };
     this.worker.onerror = (e) => console.error('engine worker:', e.message || e);
   }
@@ -101,7 +112,7 @@ class EngineClient {
     });
   }
   _fire(msg) { this.worker.postMessage(msg); }
-  async init(bytes) { return this._request({ type: 'init', bytes }); }
+  async init(payload) { return this._request(Object.assign({ type: 'init' }, payload)); }
   start(preset, gen, seed) { return this._request({ type: 'start', preset, gen, seed }); }
   getParams() { return this._request({ type: 'getParams' }); }
   diag() { return this._request({ type: 'diag' }); }
@@ -170,7 +181,19 @@ function fmt(v) {
 /* ------------------------------------------------------------------ */
 async function makeRenderer(kind) {
   const canvas = $('#screen');
-  if (kind === 'webgpu') { const r = new GpuRenderer(canvas); await r.ready; return r; }
+  if (kind === 'webgpu') {
+    const r = new GpuRenderer(canvas);
+    r.ready.catch(() => {}); // swallow a late rejection if we time out below
+    try {
+      // Some old GPU drivers hang in requestAdapter()/requestDevice() for
+      // tens of seconds — never let WebGPU block startup; fall back instead.
+      await Promise.race([
+        r.ready,
+        new Promise((_, rej) => setTimeout(() => rej(new Error('WebGPU init timed out')), 2500)),
+      ]);
+    } catch (e) { r.dispose(); throw e; }
+    return r;
+  }
   if (kind === 'webgl2') return new GlRenderer(canvas, 2);
   if (kind === 'webgl') return new GlRenderer(canvas, 1);
   return new CpuRenderer(canvas);
@@ -541,12 +564,13 @@ async function init() {
   try {
     if (!window.WebAssembly) throw new Error('WebAssembly is not supported in this browser.');
     if (!window.Worker) throw new Error('Web Workers are not supported in this browser.');
-    status.textContent = 'loading engine wasm…';
+    const setPhase = (t) => { status.textContent = t; $('#loading').textContent = t; };
+    setPhase('loading engine…');
     S.client = new EngineClient();
     S.client.onDiag = (t) => { $('#diag').textContent = t; };
+    S.client.onProgress = setPhase;
 
-    const bytes = await (await fetch('vcr_engine.wasm')).arrayBuffer();
-    const ready = await S.client.init(bytes);
+    const ready = await S.client.init({ url: new URL('vcr_engine.wasm', location.href).href });
     if (ready.type !== 'ready') throw new Error('engine failed to start');
 
     // presets + generations
