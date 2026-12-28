@@ -6,20 +6,19 @@
 <title>VCR Sim — VHS engine in your browser (WebAssembly)</title>
 <meta name="description" content="The full vcr-sim VHS engine compiled to WebAssembly. WebGPU / WebGL2 / WebGL / CPU rendering, runs anywhere.">
 <link rel="stylesheet" href="styles.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📼</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect x='4' y='14' width='56' height='36' rx='4' fill='%2317181b'/><circle cx='22' cy='32' r='7' fill='none' stroke='%23e8e8e8' stroke-width='3'/><circle cx='42' cy='32' r='7' fill='none' stroke='%23e8e8e8' stroke-width='3'/><rect x='18' y='42' width='28' height='6' fill='%23d94848'/></svg>">
 </head>
 <body>
 <header>
   <div class="brand">
-    <span class="logo">📼</span>
     <div>
       <h1>VCR-SIM <span class="tag">WEB</span></h1>
-      <p class="sub">the vhs engine, compiled to WebAssembly — WebGPU · WebGL2 · WebGL · CPU</p>
+      <p class="sub">the vhs engine, compiled to WebAssembly — WebGPU / WebGL2 / WebGL / CPU, auto-selected</p>
     </div>
   </div>
   <div class="head-right">
     <span id="status" class="status"></span>
-    <button id="panelToggle" class="ghost-btn" title="toggle control panel">☰ panel</button>
+    <button id="panelToggle" class="ghost-btn" title="toggle control panel">Panel</button>
   </div>
 </header>
 
@@ -30,12 +29,11 @@
       <div id="loading">LOADING TAPE…</div>
     </div>
     <div class="stage-bar">
-      <button id="playBtn" class="btn primary">❚❚ pause</button>
+      <button id="playBtn" class="btn primary">Pause</button>
       <span id="fps" class="mono dim"></span>
-      <span id="rendererNote" class="mono dim"></span>
       <span class="spacer"></span>
       <span id="diag" class="mono dim diag"></span>
-      <button id="fsBtn" class="btn" title="fullscreen">⛶</button>
+      <button id="fsBtn" class="btn" title="fullscreen">Fullscreen</button>
     </div>
   </section>
 
@@ -44,11 +42,11 @@
       <h2>source</h2>
       <p class="dim small">now playing: <span id="sourceName" class="mono">built-in test signal</span></p>
       <div class="row">
-        <label class="btn file-btn">📁 video file
+        <label class="btn file-btn">Video file
           <input id="fileInput" type="file" accept="video/*" hidden>
         </label>
-        <button id="camBtn" class="btn">📷 webcam</button>
-        <button id="srcNoneBtn" class="btn">test signal</button>
+        <button id="camBtn" class="btn">Webcam</button>
+        <button id="srcNoneBtn" class="btn">Test signal</button>
       </div>
       <div class="row">
         <label class="grow">aspect
@@ -74,24 +72,21 @@
         <label class="grow">seed
           <input id="seedInput" type="number" min="0">
         </label>
-        <button id="seedBtn" class="btn" title="random seed">🎲</button>
+        <button id="seedBtn" class="btn" title="random seed">Random</button>
       </div>
       <div class="row">
         <label class="chk grow"><input type="checkbox" id="macroToggle"> macrovision</label>
-        <button id="resetBtn" class="btn">reset tweaks</button>
+        <button id="resetBtn" class="btn">Reset tweaks</button>
       </div>
-      <label>display backend
-        <select id="rendererSel"></select>
-      </label>
     </section>
 
     <section class="card">
-      <h2>damage it!</h2>
+      <h2>damage</h2>
       <div class="row wrap">
-        <button class="btn dmg" data-event="mistrack">⚡ mistrack</button>
-        <button class="btn dmg" data-event="smear">🌊 smear</button>
-        <button class="btn dmg" data-event="crease">✂ crease</button>
-        <button class="btn dmg" data-event="dropouts">🔌 dropouts</button>
+        <button class="btn dmg" data-event="mistrack">Mistrack</button>
+        <button class="btn dmg" data-event="smear">Smear</button>
+        <button class="btn dmg" data-event="crease">Crease</button>
+        <button class="btn dmg" data-event="dropouts">Dropouts</button>
       </div>
     </section>
 
@@ -99,7 +94,7 @@
 
     <footer class="dim small">
       Port of <a href="https://github.com/cheezitburger/vcr-sim-newer" target="_blank" rel="noopener">cheezitburger/vcr-sim-newer</a>.
-      Engine: C++ → wasm32-wasi (Zig). No video file? The deck generates its own test signal —
+      Engine: C++ to wasm32-wasi (Zig). No video file? The deck generates its own test signal —
       tweak <em>snow</em>, <em>tracking</em> and the crease panels until it looks properly knackered.
     </footer>
   </aside>
