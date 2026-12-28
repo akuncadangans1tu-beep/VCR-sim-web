@@ -7,6 +7,7 @@
 
 import { W, H, FPS } from './vcr.js';
 import { CpuRenderer, GlRenderer, GpuRenderer, detectBackends } from './renderers.js';
+import { muxMP4 } from './mp4mux.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -130,6 +131,15 @@ class EngineClient {
     this._fire({ type: 'pushYUV', Y, U, V, cw, ch, rot, mode, pts });
   }
   nextFrame() { return this._request({ type: 'nextFrame' }); }
+  exportStart(payload) { return this._request(Object.assign({ type: 'exportStart' }, payload)); }
+  exportFrame() { return this._request({ type: 'exportFrame' }); }
+  exportAudio(f32) {
+    const id = ++this.seq;
+    const p = new Promise((resolve, reject) => this.pending.set(id, { res: resolve, rej: reject }));
+    this.worker.postMessage({ type: 'exportAudio', id, buf: f32.buffer }, [f32.buffer]);
+    return p;
+  }
+  exportEnd() { this._fire({ type: 'exportEnd' }); }
   audioBuffer(f32) {
     const id = ++this.seq;
     const p = new Promise((resolve, reject) => this.pending.set(id, { res: resolve, rej: reject }));
@@ -175,6 +185,10 @@ const S = {
   actx: null, worklet: null, mediaSrc: null, capture: null, audioQueue: [],
   audioInFlight: false,
   pendingFile: null,
+  wasmUrl: '',
+  macrovision: false,
+  exporting: false,
+  recAutoStop: null,
   _posted: 0, _playStart: 0,
   fpsFrames: 0, fpsTimer: 0, diagTimer: 0,
 };
@@ -623,7 +637,8 @@ async function init() {
     S.client.onDiag = (t) => { $('#diag').textContent = t; };
     S.client.onProgress = setPhase;
 
-    const ready = await S.client.init({ url: new URL('vcr_engine.wasm', location.href).href });
+    S.wasmUrl = new URL('vcr_engine.wasm', location.href).href;
+    const ready = await S.client.init({ url: S.wasmUrl });
     if (ready.type !== 'ready') throw new Error('engine failed to start');
 
     // presets + generations
@@ -657,7 +672,7 @@ async function init() {
     status.textContent = '';
     $('#loading').style.display = 'none';
     requestAnimationFrame(tick);
-    $('#recBtn').disabled = false;
+    $('#exportBtn').disabled = false;
     if (S.pendingFile) {
       const f = S.pendingFile;
       S.pendingFile = null;
@@ -693,9 +708,9 @@ function drawRecordFrame(bgr) {
   recCtx2d.putImageData(recImg, 0, 0);
 }
 
-function updateRecBtn() {
-  const b = $('#recBtn');
-  b.textContent = S.recording ? 'Stop' : 'Record';
+function updateExportBtn() {
+  const b = $('#exportBtn');
+  b.textContent = S.recording ? 'Stop' : 'Export';
   b.classList.toggle('recording', S.recording);
 }
 
@@ -723,8 +738,8 @@ async function startRecording() {
   S.mediaRec.start(250);
   S.recording = true;
   S.recStart = performance.now();
-  updateRecBtn();
-  const btn = $('#recBtn');
+  updateExportBtn();
+  const btn = $('#exportBtn');
   S.recTimer = setInterval(() => {
     const sec = Math.floor((performance.now() - S.recStart) / 1000);
     btn.textContent = 'Stop ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
@@ -735,7 +750,8 @@ function stopRecording() {
   if (!S.recording) return;
   S.recording = false;
   clearInterval(S.recTimer);
-  updateRecBtn();
+  clearTimeout(S.recAutoStop);
+  updateExportBtn();
   if (S.recDest && S.worklet) {
     try { S.worklet.disconnect(S.recDest); } catch (e) { /* ignore */ }
     S.recDest = null;
@@ -743,10 +759,7 @@ function stopRecording() {
   try { S.mediaRec.stop(); } catch (e) { /* ignore */ }
 }
 
-function finishRecording() {
-  const type = (S.recMime || 'video/webm').split(';')[0];
-  const ext = type.includes('mp4') ? 'mp4' : 'webm';
-  const blob = new Blob(S.recChunks, { type });
+function downloadBlob(blob, ext) {
   const name = 'vcr-sim-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.' + ext;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -756,8 +769,187 @@ function finishRecording() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function finishRecording() {
+  const type = (S.recMime || 'video/webm').split(';')[0];
+  downloadBlob(new Blob(S.recChunks, { type }), type.includes('mp4') ? 'mp4' : 'webm');
   S.mediaRec = null;
   S.recChunks = [];
+}
+
+/* ------------------------------------------------------------------ */
+/* Export: one-click video file                                        */
+/* ------------------------------------------------------------------ */
+/* Test-signal source exports offline: a second engine instance in the
+ * worker renders from the tape start with a snapshot of the current
+ * settings, as fast as possible, encoded via WebCodecs to MP4.
+ * File/camera sources (whose frames only exist in real time) fall back
+ * to realtime capture for the chosen duration, then auto-stop. */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let exportCancelled = false;
+
+async function startExport() {
+  if (S.exporting || S.recording) return;
+  const seconds = +$('#exportLen').value || 10;
+  const canFast = S.sourceMode === 'none' &&
+    typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  if (!canFast) {
+    startRecording();
+    if (S.recording) S.recAutoStop = setTimeout(() => stopRecording(), seconds * 1000);
+    return;
+  }
+  S.exporting = true;
+  exportCancelled = false;
+  const btn = $('#exportBtn');
+  btn.classList.add('recording');
+  btn.textContent = 'Exporting 0%';
+  $('#exportLen').disabled = true;
+  try {
+    await fastExport(seconds);
+  } catch (e) {
+    if (e !== 'cancelled') {
+      console.error(e);
+      alert('Export failed: ' + ((e && e.message) || e));
+    }
+  } finally {
+    S.exporting = false;
+    btn.textContent = 'Export';
+    btn.classList.remove('recording');
+    $('#exportLen').disabled = false;
+    S.client.exportEnd();
+  }
+}
+
+async function fastExport(seconds) {
+  const btn = $('#exportBtn');
+  const totalFrames = Math.max(1, Math.round(seconds * 30000 / 1001));
+  const totalSamples = Math.round(seconds * 48000);
+  const paramsReply = await S.client.getParams();
+  const values = (paramsReply && paramsReply.values) || {};
+  const started = await S.client.exportStart({
+    url: S.wasmUrl, preset: S.preset, gen: S.gen, seed: S.seed,
+    values, seconds, macrovision: S.macrovision,
+  });
+  if (!started || started.type !== 'exportStarted') throw new Error('export engine failed to start');
+
+  let vConfig = null;
+  for (const codec of ['avc1.640028', 'avc1.64001f', 'avc1.4d4028', 'avc1.42001f']) {
+    const c = { codec, width: W, height: H, bitrate: 6000000, framerate: 30000 / 1001, latencyMode: 'realtime', bitrateMode: 'constant', avc: { format: 'avc' } };
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) { vConfig = c; break; } } catch (e) { /* ignore */ }
+  }
+  if (!vConfig) throw new Error('no supported H.264 encoder configuration');
+
+  let encError = null;
+  const videoSamples = [];
+  let avcC = null;
+  const venc = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcC) {
+        avcC = new Uint8Array(meta.decoderConfig.description);
+      }
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      videoSamples.push({ data, isKey: chunk.type === 'key', ptsUs: chunk.timestamp });
+    },
+    error: (e) => { encError = e; },
+  });
+  venc.configure(vConfig);
+
+  let aenc = null;
+  const audioSamples = [];
+  let asc = null;
+  if (S.audioOn && typeof AudioEncoder !== 'undefined') {
+    try {
+      aenc = new AudioEncoder({
+        output: (chunk, meta) => {
+          if (meta && meta.decoderConfig && meta.decoderConfig.description && !asc) {
+            asc = new Uint8Array(meta.decoderConfig.description);
+          }
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          audioSamples.push({ data, ptsUs: chunk.timestamp });
+        },
+        error: (e) => { encError = e; },
+      });
+      aenc.configure({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 1, bitrate: 96000 });
+    } catch (e) { aenc = null; }
+  }
+
+  const scratch = new Uint8Array(W * H * 4);
+  let vfFormat = 'BGRX';
+  try {
+    const t = new VideoFrame(scratch, { format: 'BGRX', codedWidth: W, codedHeight: H, timestamp: 0 });
+    t.close();
+  } catch (e) { vfFormat = 'RGBA'; }
+
+  const silence = new Float32Array(4800);
+  let audioDone = 0;
+  const feedAudio = async (target) => {
+    while (audioDone < target && aenc && !exportCancelled && !encError) {
+      const m = await S.client.exportAudio(new Float32Array(silence));
+      if (!m || !m.buf) throw new Error('export audio failed');
+      const ad = new AudioData({
+        format: 'f32-planar', sampleRate: 48000, numberOfFrames: 4800,
+        timestamp: Math.round(audioDone * 1000000 / 48000), data: new Float32Array(m.buf),
+      });
+      aenc.encode(ad);
+      ad.close();
+      audioDone += 4800;
+    }
+  };
+
+  for (let i = 0; i < totalFrames; i++) {
+    if (exportCancelled) throw 'cancelled';
+    if (encError) throw encError;
+    const m = await S.client.exportFrame();
+    if (!m || !m.buf) throw new Error('export frame failed');
+    const bgr = new Uint8Array(m.buf);
+    for (let px = 0, j = 0, k = 0; px < W * H; px++, j += 3, k += 4) {
+      if (vfFormat === 'BGRX') {
+        scratch[k] = bgr[j]; scratch[k + 1] = bgr[j + 1]; scratch[k + 2] = bgr[j + 2];
+      } else {
+        scratch[k] = bgr[j + 2]; scratch[k + 1] = bgr[j + 1]; scratch[k + 2] = bgr[j];
+      }
+      scratch[k + 3] = 255;
+    }
+    const vf = new VideoFrame(scratch, {
+      format: vfFormat, codedWidth: W, codedHeight: H,
+      timestamp: Math.round(i * 1000000 * 1001 / 30000),
+    });
+    venc.encode(vf, { keyFrame: i % 90 === 0 });
+    vf.close();
+    if (aenc) await feedAudio(Math.round((i + 1) * totalSamples / totalFrames));
+    while (venc.encodeQueueSize > 12) {
+      if (exportCancelled) throw 'cancelled';
+      await sleep(15);
+    }
+    if (i % 4 === 0 || i === totalFrames - 1) {
+      btn.textContent = 'Exporting ' + Math.round((i + 1) / totalFrames * 100) + '%';
+    }
+  }
+  await venc.flush();
+  venc.close();
+  if (aenc) { await aenc.flush(); aenc.close(); }
+  if (encError) throw encError;
+  if (!avcC) throw new Error('encoder produced no avcC');
+  const vt = 30000;
+  const vSamp = videoSamples.map((s, idx) => ({
+    data: s.data, isKey: s.isKey,
+    pts: Math.round(s.ptsUs * vt / 1000000), dts: idx * 1001,
+  }));
+  const bytes = muxMP4({
+    width: W, height: H, videoTimescale: vt, videoSamples: vSamp, avcC,
+    audio: aenc ? {
+      sampleRate: 48000, channels: 1, timescale: 48000, bitrate: 96000,
+      asc: asc || new Uint8Array([0x12, 0x08]),
+      samples: audioSamples.map((s, idx) => ({
+        data: s.data,
+        pts: Math.round(s.ptsUs * 48000 / 1000000), dts: idx * 1024,
+      })),
+    } : null,
+  });
+  downloadBlob(new Blob([bytes], { type: 'video/mp4' }), 'mp4');
 }
 
 function wireUI() {
@@ -770,7 +962,7 @@ function wireUI() {
     S.nextDue = 0;
     liveRefresh();
   });
-  $('#recBtn').addEventListener('click', () => { if (S.recording) stopRecording(); else startRecording(); });
+  $('#exportBtn').addEventListener('click', () => { if (S.exporting) exportCancelled = true; else if (S.recording) stopRecording(); else startExport(); });
   $('#presetSel').addEventListener('change', (e) => { S.preset = e.target.value; restartEngine().then(() => liveRefresh()); });
   $('#genSel').addEventListener('change', (e) => { S.gen = +e.target.value; if (S.client && S.ready) S.client.setGen(S.gen); liveRefresh(); });
   $('#seedBtn').addEventListener('click', () => {
@@ -782,7 +974,7 @@ function wireUI() {
     S.seed = (+e.target.value) || 1;
     restartEngine().then(() => liveRefresh());
   });
-  $('#macroToggle').addEventListener('change', (e) => { if (S.client && S.ready) S.client.setMacrovision(e.target.checked); liveRefresh(); });
+  $('#macroToggle').addEventListener('change', (e) => { S.macrovision = e.target.checked; if (S.client && S.ready) S.client.setMacrovision(e.target.checked); liveRefresh(); });
   $('#resetBtn').addEventListener('click', () => { S.tweaks.clear(); restartEngine().then(() => liveRefresh()); });
 
   for (const kind of ['mistrack', 'smear', 'crease', 'dropouts']) {
