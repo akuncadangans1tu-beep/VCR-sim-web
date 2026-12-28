@@ -157,6 +157,7 @@ const S = {
   aspectMode: 1,
   audioOn: false,
   frameInFlight: false,
+  queuedRefresh: false,
   nextDue: 0,
   lastPushedPts: -1,
   ptsOffset: 0,      // enginePts = loopBase + videoTime - ptsOffset
@@ -200,7 +201,6 @@ async function makeRenderer(kind) {
 }
 
 async function setRenderer(kind) {
-  const sel = $('#rendererSel');
   const avail = detectBackends();
   const order = [kind, 'webgpu', 'webgl2', 'webgl', 'cpu'].filter((k, i, a) => a.indexOf(k) === i)
     .filter((k) => k === 'cpu' || avail[k]);
@@ -211,19 +211,27 @@ async function setRenderer(kind) {
       if (S.renderer) { try { S.renderer.dispose(); } catch (e) {} }
       S.renderer = r; S.rendererKind = k;
       fitCanvas();
-      sel.value = k;
-      $('#rendererNote').textContent = 'rendering: ' + k.toUpperCase();
       return true;
     } catch (e) { lastErr = e; }
   }
-  $('#rendererNote').textContent = 'renderer failed: ' + (lastErr && lastErr.message);
+  console.error('renderer failed:', lastErr);
   return false;
 }
 
 function fitCanvas() {
-  const stage = $('#stageBox');
-  const r = stage.getBoundingClientRect();
-  if (S.renderer && r.width > 10) S.renderer.resize(Math.round(r.width), Math.round(r.height));
+  const box = $('#stageBox');
+  const r = box.getBoundingClientRect();
+  if (!S.renderer || r.width < 10 || r.height < 10) return;
+  // Fit the 720x480 (3:2) picture into the stage box, centered with
+  // letterbox bars — the preview always fits the available screen area.
+  const ar = W / H;
+  let w = r.width, h = w / ar;
+  if (h > r.height) { h = r.height; w = h * ar; }
+  w = Math.round(w); h = Math.round(h);
+  const c = $('#screen');
+  c.style.width = w + 'px';
+  c.style.height = h + 'px';
+  S.renderer.resize(w, h);
 }
 
 /* ------------------------------------------------------------------ */
@@ -280,6 +288,7 @@ function buildPanels() {
         val.textContent = fmt(v);
         S.tweaks.set(t.key, v);
         if (S.client && S.ready) S.client.setParam(t.key, v);
+        liveRefresh();
       });
       row.appendChild(input);
       body.appendChild(row);
@@ -364,6 +373,7 @@ async function setSourceFile(file) {
   S.client.sourceClear();
   try { await video.play(); } catch (e) { /* user gesture may be needed */ }
   updateSourceLabel(file.name);
+  liveRefresh();
 }
 
 async function setSourceCamera() {
@@ -379,6 +389,7 @@ async function setSourceCamera() {
     S.client.sourceClear();
     await video.play();
     updateSourceLabel('camera');
+    liveRefresh();
   } catch (e) {
     alert('Camera unavailable: ' + e.message);
   }
@@ -397,6 +408,7 @@ function clearSource() {
   S.lastPushedPts = -1;
   if (S.client) S.client.sourceClear();
   updateSourceLabel('built-in test signal');
+  liveRefresh();
 }
 
 function getVideoEl() {
@@ -404,6 +416,9 @@ function getVideoEl() {
     const v = document.createElement('video');
     v.playsInline = true;
     v.preload = 'auto';
+    // While paused, stepping/seeking the source must update the preview.
+    v.addEventListener('seeked', () => liveRefresh());
+    v.addEventListener('loadeddata', () => liveRefresh());
     S.videoEl = v;
   }
   return S.videoEl;
@@ -513,17 +528,29 @@ function pumpAudio() {
 /* ------------------------------------------------------------------ */
 const frameDur = 1 / FPS;
 
-function requestFrame() {
+function fetchFrame() {
+  if (S.frameInFlight || !S.ready || !S.renderer) return;
   S.frameInFlight = true;
   maybeCapture();
   S.client.nextFrame().then((m) => {
     S.frameInFlight = false;
-    if (!S.playing || !m || !m.buf) return;
-    const frame = new Uint8Array(m.buf);
-    try { S.renderer.present(frame); }
-    catch (e) { setRenderer('webgl2'); return; }
-    S.fpsFrames++;
+    if (m && m.buf) {
+      const frame = new Uint8Array(m.buf);
+      try { S.renderer.present(frame); S.fpsFrames++; }
+      catch (e) { setRenderer('webgl2'); }
+    }
+    if (S.queuedRefresh) { S.queuedRefresh = false; fetchFrame(); }
   });
+}
+
+/* Live preview: reflect the latest settings/source on screen immediately,
+ * even while paused. If a frame is already being produced, queue one more
+ * so the freshest state wins. While playing, the loop already keeps the
+ * preview current, so this is a no-op. */
+function liveRefresh() {
+  if (!S.ready || S.playing) return;
+  if (S.frameInFlight) { S.queuedRefresh = true; return; }
+  fetchFrame();
 }
 
 function tick(ts) {
@@ -534,7 +561,7 @@ function tick(ts) {
   if (S.playing) {
     let guard = 0;
     while (S.nextDue <= now + 0.001 && !S.frameInFlight && guard++ < 4) {
-      requestFrame();
+      fetchFrame();
       S.nextDue += frameDur;
     }
     if (S.nextDue < now - 4 * frameDur) S.nextDue = now; // drop backlog, resync
@@ -596,15 +623,9 @@ async function init() {
     S.ready = true;
     await restartEngine();
 
-    // renderer select (only feasible kinds)
+    // Display backend is auto-selected (best available wins) — no UI for it.
     const avail = detectBackends();
-    const rsel = $('#rendererSel');
-    for (const k of ['webgpu', 'webgl2', 'webgl', 'cpu']) {
-      if (k !== 'cpu' && !avail[k]) continue;
-      const o = document.createElement('option');
-      o.value = k; o.textContent = k.toUpperCase();
-      rsel.appendChild(o);
-    }
+    setPhase('initializing display…');
     await setRenderer(avail.webgpu ? 'webgpu' : avail.webgl2 ? 'webgl2' : avail.webgl ? 'webgl' : 'cpu');
 
     status.textContent = '';
@@ -613,7 +634,7 @@ async function init() {
     setTimeout(() => { status.textContent = 'engine ' + ready.version + ' · wasm ' + ready.loadMs + ' ms'; }, 50);
   } catch (e) {
     status.innerHTML = '<span class="err">Failed to load: ' + e.message + '</span>';
-    $('#loading').textContent = '⚠ ' + e.message;
+    $('#loading').textContent = e.message;
     console.error(e);
   }
 }
@@ -621,30 +642,30 @@ async function init() {
 function wireUI() {
   $('#playBtn').addEventListener('click', () => {
     S.playing = !S.playing;
-    $('#playBtn').textContent = S.playing ? '❚❚ pause' : '▶ play';
+    $('#playBtn').textContent = S.playing ? 'Pause' : 'Play';
     if (S.sourceMode !== 'none' && S.videoEl) {
       if (S.playing) S.videoEl.play(); else S.videoEl.pause();
     }
     S.nextDue = 0;
+    liveRefresh();
   });
-  $('#presetSel').addEventListener('change', (e) => { S.preset = e.target.value; restartEngine(); });
-  $('#genSel').addEventListener('change', (e) => { S.gen = +e.target.value; if (S.client && S.ready) S.client.setGen(S.gen); });
+  $('#presetSel').addEventListener('change', (e) => { S.preset = e.target.value; restartEngine().then(() => liveRefresh()); });
+  $('#genSel').addEventListener('change', (e) => { S.gen = +e.target.value; if (S.client && S.ready) S.client.setGen(S.gen); liveRefresh(); });
   $('#seedBtn').addEventListener('click', () => {
     S.seed = (Math.random() * 1e9) | 0;
     $('#seedInput').value = S.seed;
-    restartEngine();
+    restartEngine().then(() => liveRefresh());
   });
   $('#seedInput').addEventListener('change', (e) => {
     S.seed = (+e.target.value) || 1;
-    restartEngine();
+    restartEngine().then(() => liveRefresh());
   });
-  $('#macroToggle').addEventListener('change', (e) => { if (S.client && S.ready) S.client.setMacrovision(e.target.checked); });
-  $('#resetBtn').addEventListener('click', () => { S.tweaks.clear(); restartEngine(); });
-  $('#rendererSel').addEventListener('change', (e) => setRenderer(e.target.value));
+  $('#macroToggle').addEventListener('change', (e) => { if (S.client && S.ready) S.client.setMacrovision(e.target.checked); liveRefresh(); });
+  $('#resetBtn').addEventListener('click', () => { S.tweaks.clear(); restartEngine().then(() => liveRefresh()); });
 
   for (const kind of ['mistrack', 'smear', 'crease', 'dropouts']) {
     const btn = document.querySelector('[data-event="' + kind + '"]');
-    if (btn) btn.addEventListener('click', () => { if (S.client && S.ready) S.client.event(kind); });
+    if (btn) btn.addEventListener('click', () => { if (S.client && S.ready) { S.client.event(kind); liveRefresh(); } });
   }
 
   $('#fileInput').addEventListener('change', async (e) => {
@@ -654,7 +675,7 @@ function wireUI() {
   });
   $('#camBtn').addEventListener('click', () => { if (S.ready) setSourceCamera(); });
   $('#srcNoneBtn').addEventListener('click', clearSource);
-  $('#aspectSel').addEventListener('change', (e) => { S.aspectMode = +e.target.value; });
+  $('#aspectSel').addEventListener('change', (e) => { S.aspectMode = +e.target.value; S.lastPushedPts = -1; liveRefresh(); });
 
   $('#audioToggle').addEventListener('change', async (e) => {
     S.audioOn = e.target.checked;
