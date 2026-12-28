@@ -24,7 +24,7 @@ The wasm module is built with Zig (clang + wasi-libc + libc++) targeting `wasm32
 - **Damage buttons**: mistrack, smear, crease, dropouts
 - **Sources**: built-in test signal, any video file (decoded in-page to YUV420 and fed to the engine), your webcam — or simply drag & drop / paste a video anywhere on the page
 - **VHS audio**: 48 kHz degradation chain (hiss, wow & flutter, muffle, rips) via AudioWorklet
-- **Export**: the Record button captures the rendered output (720×480, with the VHS audio when enabled) to an MP4/WebM file
+- **Export**: one click renders the output as fast as possible to an MP4 file (720×480 H.264, plus VHS audio when enabled; file/camera sources use realtime capture)
 - Aspect modes: fit (4:3) / stretch / fill-crop
 
 ## Build & run locally

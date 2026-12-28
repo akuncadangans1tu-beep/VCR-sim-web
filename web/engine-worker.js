@@ -21,6 +21,8 @@ import { VCREngine } from './vcr.js';
 let eng = null;
 let audioK0 = 0;
 let framesDone = 0;
+let expEng = null;
+let expAudioK0 = 0;
 
 function reply(msg, transfer) {
   self.postMessage(msg, transfer || []);
@@ -52,6 +54,37 @@ self.onmessage = async (e) => {
         audioK0 = 0;
         framesDone = 0;
         reply({ type: 'started', id: m.id, rc, gen: eng.gen() });
+        break;
+      }
+      case 'exportStart': {
+        expEng = new VCREngine();
+        if (m.url) await expEng.loadFromUrl(m.url);
+        else await expEng._instantiate(m.bytes);
+        expEng.create();
+        expEng.start(m.preset, m.gen, m.seed);
+        expEng.setMacrovision(!!m.macrovision);
+        if (m.values) for (const k in m.values) expEng.setParam(k, m.values[k]);
+        expAudioK0 = 0;
+        reply({ type: 'exportStarted', id: m.id, frames: Math.max(1, Math.round((m.seconds || 10) * 30000 / 1001)) });
+        break;
+      }
+      case 'exportFrame': {
+        const frame = expEng.nextFrame();
+        const buf = frame ? frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) : null;
+        reply({ type: 'exportFrame', id: m.id, buf }, buf ? [buf] : []);
+        break;
+      }
+      case 'exportAudio': {
+        const inp = new Float32Array(m.buf);
+        const out = new Float32Array(inp.length);
+        const n = expEng.audio(inp, out, inp.length, expAudioK0);
+        expAudioK0 += inp.length;
+        const buf = out.buffer.slice(0, Math.max(0, n) * 4);
+        reply({ type: 'exportAudio', id: m.id, buf }, [buf]);
+        break;
+      }
+      case 'exportEnd': {
+        if (expEng) { try { expEng.destroy(); } catch (e) { /* ignore */ } expEng = null; }
         break;
       }
       case 'getParams': {

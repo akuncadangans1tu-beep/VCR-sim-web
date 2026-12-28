@@ -31,7 +31,13 @@
     </div>
     <div class="stage-bar">
       <button id="playBtn" class="btn primary">Pause</button>
-      <button id="recBtn" class="btn" title="record the output to a video file" disabled>Record</button>
+      <select id="exportLen" class="export-len" title="export length">
+        <option value="5">5s</option>
+        <option value="10" selected>10s</option>
+        <option value="30">30s</option>
+        <option value="60">60s</option>
+      </select>
+      <button id="exportBtn" class="btn" title="export video file" disabled>Export</button>
       <span id="fps" class="mono dim"></span>
       <span class="spacer"></span>
       <span id="diag" class="mono dim diag"></span>
