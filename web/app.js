@@ -167,6 +167,7 @@ const S = {
   camStream: null,
   actx: null, worklet: null, mediaSrc: null, capture: null, audioQueue: [],
   audioInFlight: false,
+  pendingFile: null,
   _posted: 0, _playStart: 0,
   fpsFrames: 0, fpsTimer: 0, diagTimer: 0,
 };
@@ -631,6 +632,12 @@ async function init() {
     status.textContent = '';
     $('#loading').style.display = 'none';
     requestAnimationFrame(tick);
+    if (S.pendingFile) {
+      const f = S.pendingFile;
+      S.pendingFile = null;
+      await setSourceFile(f);
+      routeAudio();
+    }
     setTimeout(() => { status.textContent = 'engine ' + ready.version + ' · wasm ' + ready.loadMs + ' ms'; }, 50);
   } catch (e) {
     status.innerHTML = '<span class="err">Failed to load: ' + e.message + '</span>';
@@ -672,6 +679,41 @@ function wireUI() {
     const f = e.target.files[0];
     if (f && S.ready) { await setSourceFile(f); routeAudio(); }
     e.target.value = '';
+  });
+
+  // Drag & drop (and paste) a video file anywhere to load it as the source.
+  const isVideoFile = (file) =>
+    file && (file.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|m4v|ogv|3gp)$/i.test(file.name));
+  const loadDroppedFile = async (file) => {
+    if (!isVideoFile(file)) return;
+    if (!S.ready) { S.pendingFile = file; return; }
+    await setSourceFile(file);
+    routeAudio();
+  };
+  let dragDepth = 0;
+  const hasFiles = (e) =>
+    e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  window.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    document.body.classList.add('dropping');
+  });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.body.classList.remove('dropping');
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('dropping');
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    loadDroppedFile(file);
+  });
+  document.addEventListener('paste', (e) => {
+    const file = e.clipboardData && e.clipboardData.files && e.clipboardData.files[0];
+    if (file) loadDroppedFile(file);
   });
   $('#camBtn').addEventListener('click', () => { if (S.ready) setSourceCamera(); });
   $('#srcNoneBtn').addEventListener('click', clearSource);
