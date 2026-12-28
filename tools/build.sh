@@ -30,15 +30,22 @@ fi
 # Single-threaded std replacements come from src/cpp/vcr_threads.h, which
 # is force-included; exception runtime stubs live in src/cpp/abi_stubs.cpp
 # (see that file for why abort-stub EH is sufficient here).
+# -ffunction-sections/-fdata-sections + --gc-sections + --strip-all shrink
+# the module from ~5.6 MB to ~0.64 MB (most of libc++ is dead code for this
+# engine) — much faster to download and compile in the browser, same speed.
 CXXFLAGS=(
   -target wasm32-wasi
   -O3
   -ffast-math
   -std=c++17
   -msimd128
+  -ffunction-sections
+  -fdata-sections
   -include vcr_threads.h
   -DPOCKETFFT_NO_MULTITHREADING
   -Isrc/cpp
+  -Wl,--gc-sections
+  -Wl,--strip-all
 )
 
 echo "==> compiling engine to wasm32-wasi ($("$ZIG" version))"

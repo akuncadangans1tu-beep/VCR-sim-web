@@ -12,12 +12,9 @@ export const H = 480;
 export const FPS = 30000 / 1001;
 
 export class VCREngine {
-  static async load(url = 'vcr_engine.wasm') {
-    const t0 = performance.now();
-    const bytes = await (await fetch(url)).arrayBuffer();
+  static async load(url = 'vcr_engine.wasm', onProgress) {
     const eng = new VCREngine();
-    await eng._instantiate(bytes);
-    eng.loadMs = performance.now() - t0;
+    await eng.loadFromUrl(url, onProgress);
     return eng;
   }
 
@@ -31,10 +28,10 @@ export class VCREngine {
     this._audioIn = 0; this._audioOut = 0; this._audioCap = 0;
   }
 
-  async _instantiate(bytes) {
+  _wasiImports() {
     const self = this;
     const u8 = () => new Uint8Array(self.mem.buffer);
-    const wasi = {
+    return {
       environ_sizes_get(p0, p1) { const d = new DataView(self.mem.buffer); d.setUint32(p0, 0, true); d.setUint32(p1, 0, true); return 0; },
       environ_get() { return 0; },
       clock_time_get(id, prec, res) { new DataView(self.mem.buffer).setBigInt64(res, BigInt(Date.now()) * 1000000n, true); return 0; },
@@ -53,10 +50,66 @@ export class VCREngine {
         return 0;
       },
     };
-    const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasi });
+  }
+
+  _afterInstantiate(instance) {
     this.E = instance.exports;
     this.mem = this.E.memory;
     this.E._start(); // runs libc ctors; trailing proc_exit is a no-op
+  }
+
+  async _instantiate(bytes) {
+    const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: this._wasiImports() });
+    this._afterInstantiate(instance);
+  }
+
+  /* Download + compile + instantiate from a URL. Compilation streams in
+   * parallel with the download (instantiateStreaming); progress is reported
+   * through onProgress. Falls back to plain download+instantiate where
+   * streaming compile is unavailable (no TransformStream, server sends the
+   * wrong MIME type, older browser). */
+  async loadFromUrl(url, onProgress) {
+    const t0 = performance.now();
+    const report = (text) => { if (onProgress) { try { onProgress(text); } catch (e) { /* ignore */ } } };
+    try {
+      if (typeof TransformStream === 'undefined' || !WebAssembly.instantiateStreaming) {
+        throw new Error('streaming compile unavailable');
+      }
+      report('downloading engine…');
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching ' + url);
+      if (!resp.body || !resp.body.pipeThrough) throw new Error('response not streamable');
+      const total = +(resp.headers.get('content-length') || 0);
+      let loaded = 0;
+      let lastReport = 0;
+      const counting = new TransformStream({
+        transform(chunk, ctrl) {
+          loaded += chunk.byteLength;
+          const now = performance.now();
+          if (now - lastReport > 150) {
+            lastReport = now;
+            report(total > 0 && loaded <= total
+              ? 'downloading engine… ' + (loaded / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB'
+              : 'downloading engine… ' + (loaded / 1048576).toFixed(1) + ' MB');
+          }
+          ctrl.enqueue(chunk);
+        },
+      });
+      report('compiling engine as it downloads…');
+      const streamed = new Response(resp.body.pipeThrough(counting), {
+        headers: { 'Content-Type': 'application/wasm' },
+      });
+      const { instance } = await WebAssembly.instantiateStreaming(streamed, { wasi_snapshot_preview1: this._wasiImports() });
+      this._afterInstantiate(instance);
+    } catch (e) {
+      report('downloading engine…');
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' fetching ' + url);
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: this._wasiImports() });
+      this._afterInstantiate(instance);
+    }
+    this.loadMs = Math.round(performance.now() - t0);
   }
 
   /* ---------------------------------------------------------- helpers */

@@ -33,22 +33,25 @@ self.onmessage = async (e) => {
       case 'init': {
         const t0 = performance.now();
         eng = new VCREngine();
-        await eng._instantiate(m.bytes);
+        const progress = (text) => reply({ type: 'progress', text });
+        if (m.url) await eng.loadFromUrl(m.url, progress);
+        else await eng._instantiate(m.bytes);
         eng.create();
         reply({
-          type: 'ready',
+          type: 'ready', id: m.id,
           version: eng.version(),
           presets: eng.presetNames(),
           paramKeys: eng.paramKeys(),
-          loadMs: Math.round(performance.now() - t0),
+          loadMs: eng.loadMs != null ? eng.loadMs : Math.round(performance.now() - t0),
         });
         break;
       }
       case 'start': {
+        reply({ type: 'progress', text: 'starting deck…' });
         const rc = eng.start(m.preset, m.gen, m.seed);
         audioK0 = 0;
         framesDone = 0;
-        reply({ type: 'started', rc, gen: eng.gen() });
+        reply({ type: 'started', id: m.id, rc, gen: eng.gen() });
         break;
       }
       case 'getParams': {
@@ -86,7 +89,7 @@ self.onmessage = async (e) => {
         break;
       }
       case 'diag':
-        reply({ type: 'diag', text: eng.diag() });
+        reply({ type: 'diag', id: m.id, text: eng.diag() });
         break;
       default:
         break;
