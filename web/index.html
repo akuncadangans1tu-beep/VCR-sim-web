@@ -26,6 +26,7 @@
   <section id="stage">
     <div id="stageBox">
       <canvas id="screen" width="720" height="480"></canvas>
+      <div id="dropHint">Drop video to load</div>
       <div id="loading">LOADING TAPE…</div>
     </div>
     <div class="stage-bar">
@@ -93,6 +94,7 @@
     <div id="panels"></div>
 
     <footer class="dim small">
+      Drag & drop a video file anywhere on the page to load it.
       Port of <a href="https://github.com/cheezitburger/vcr-sim-newer" target="_blank" rel="noopener">cheezitburger/vcr-sim-newer</a>.
       Engine: C++ to wasm32-wasi (Zig). No video file? The deck generates its own test signal —
       tweak <em>snow</em>, <em>tracking</em> and the crease panels until it looks properly knackered.

@@ -108,6 +108,16 @@ canvas#screen {
   color: var(--dim); font-family: ui-monospace, Consolas, monospace; letter-spacing: 3px;
   background: #000; z-index: 2; text-align: center; padding: 0 16px;
 }
+#dropHint {
+  position: absolute; inset: 0; z-index: 3;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(10, 10, 12, 0.55);
+  color: var(--fg); font-size: 18px; letter-spacing: 2px; text-transform: uppercase;
+  text-align: center; padding: 0 16px;
+  pointer-events: none;
+}
+body.dropping #dropHint { display: flex; }
+body.dropping #stageBox { outline: 2px dashed var(--accent2); outline-offset: -12px; }
 .stage-bar {
   flex: none;
   display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap;
