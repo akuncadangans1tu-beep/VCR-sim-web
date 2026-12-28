@@ -22,8 +22,9 @@ The wasm module is built with Zig (clang + wasi-libc + libc++) targeting `wasm32
 - **6 tape presets** (clean → chewed), 1–8 copy generations, macrovision toggle
 - **102 live parameters** in panels mirroring the Android app (tape / vcr / deck options / sound / 5 crease slots / advanced)
 - **Damage buttons**: mistrack, smear, crease, dropouts
-- **Sources**: built-in test signal, any video file (decoded in-page to YUV420 and fed to the engine), or your webcam
+- **Sources**: built-in test signal, any video file (decoded in-page to YUV420 and fed to the engine), your webcam — or simply drag & drop / paste a video anywhere on the page
 - **VHS audio**: 48 kHz degradation chain (hiss, wow & flutter, muffle, rips) via AudioWorklet
+- **Export**: the Record button captures the rendered output (720×480, with the VHS audio when enabled) to an MP4/WebM file
 - Aspect modes: fit (4:3) / stretch / fill-crop
 
 ## Build & run locally

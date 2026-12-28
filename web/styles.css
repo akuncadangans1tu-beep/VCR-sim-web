@@ -174,6 +174,11 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn.primary:hover { background: var(--accent2); }
 .btn.dmg:hover { border-color: var(--accent); color: #ffb3ab; }
+.btn.recording { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.recording::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: #fff; margin-right: 7px; vertical-align: 1px;
+}
 .file-btn { display: inline-flex; align-items: center; cursor: pointer; }
 .ghost-btn {
   background: transparent; color: var(--dim); border: 1px solid var(--line);

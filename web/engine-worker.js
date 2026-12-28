@@ -95,6 +95,6 @@ self.onmessage = async (e) => {
         break;
     }
   } catch (err) {
-    reply({ type: 'error', message: String((err && err.message) || err) });
+    reply({ type: 'error', id: m && m.id, message: String((err && err.message) || err) });
   }
 };

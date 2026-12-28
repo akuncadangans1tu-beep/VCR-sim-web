@@ -89,25 +89,30 @@ class EngineClient {
       const m = e.data;
       if (m.type === 'frame' && m.diag && this.onDiag) this.onDiag(m.diag);
       if (m.type === 'progress') { if (this.onProgress) this.onProgress(m.text); return; }
-      if (m.type === 'error') { console.error('engine worker:', m.message); return; }
-      let res = this.pending.get(m.id);
-      if (!res && m.id == null && this.pending.size) {
+      if (m.type === 'error') {
+        console.error('engine worker:', m.message);
+        const ent = m.id != null ? this.pending.get(m.id) : null;
+        if (ent) { this.pending.delete(m.id); ent.rej(new Error(m.message)); }
+        return;
+      }
+      let ent = m.id != null ? this.pending.get(m.id) : null;
+      if (!ent && m.id == null && this.pending.size) {
         // Defensive: a reply without an id resolves the oldest request, so
         // a protocol mismatch can never hang startup forever.
         const first = this.pending.keys().next().value;
-        res = this.pending.get(first);
+        ent = this.pending.get(first);
         this.pending.delete(first);
-      } else if (res) {
+      } else if (ent) {
         this.pending.delete(m.id);
       }
-      if (res) res(m);
+      if (ent) ent.res(m);
     };
     this.worker.onerror = (e) => console.error('engine worker:', e.message || e);
   }
   _request(msg) {
     msg.id = ++this.seq;
-    return new Promise((resolve) => {
-      this.pending.set(msg.id, resolve);
+    return new Promise((resolve, reject) => {
+      this.pending.set(msg.id, { res: resolve, rej: reject });
       this.worker.postMessage(msg);
     });
   }
@@ -125,15 +130,9 @@ class EngineClient {
     this._fire({ type: 'pushYUV', Y, U, V, cw, ch, rot, mode, pts });
   }
   nextFrame() { return this._request({ type: 'nextFrame' }); }
-  audio(buf) {
-    const p = this._request({ type: 'audio', buf });
-    // transfer the buffer we just posted: re-post trick not needed —
-    // _request already cloned it; instead hand the buffer over directly:
-    return p;
-  }
   audioBuffer(f32) {
     const id = ++this.seq;
-    const p = new Promise((resolve) => this.pending.set(id, resolve));
+    const p = new Promise((resolve, reject) => this.pending.set(id, { res: resolve, rej: reject }));
     this.worker.postMessage({ type: 'audio', id, buf: f32.buffer }, [f32.buffer]);
     return p;
   }
@@ -158,6 +157,14 @@ const S = {
   audioOn: false,
   frameInFlight: false,
   queuedRefresh: false,
+  switchingRenderer: false,
+  recording: false,
+  mediaRec: null,
+  recDest: null,
+  recChunks: [],
+  recMime: '',
+  recStart: 0,
+  recTimer: null,
   nextDue: 0,
   lastPushedPts: -1,
   ptsOffset: 0,      // enginePts = loopBase + videoTime - ptsOffset
@@ -182,7 +189,13 @@ function fmt(v) {
 /* Renderer management                                                 */
 /* ------------------------------------------------------------------ */
 async function makeRenderer(kind) {
-  const canvas = $('#screen');
+  // Fresh canvas element per renderer: a canvas's context mode is sticky,
+  // so reusing one element after e.g. WebGPU would block WebGL/2D fallback.
+  const old = $('#screen');
+  const canvas = document.createElement('canvas');
+  canvas.id = 'screen';
+  canvas.width = old.width; canvas.height = old.height;
+  old.replaceWith(canvas);
   if (kind === 'webgpu') {
     const r = new GpuRenderer(canvas);
     r.ready.catch(() => {}); // swallow a late rejection if we time out below
@@ -202,6 +215,16 @@ async function makeRenderer(kind) {
 }
 
 async function setRenderer(kind) {
+  if (S.switchingRenderer) return false;
+  S.switchingRenderer = true;
+  try {
+    return await setRendererInner(kind);
+  } finally {
+    S.switchingRenderer = false;
+  }
+}
+
+async function setRendererInner(kind) {
   const avail = detectBackends();
   const order = [kind, 'webgpu', 'webgl2', 'webgl', 'cpu'].filter((k, i, a) => a.indexOf(k) === i)
     .filter((k) => k === 'cpu' || avail[k]);
@@ -312,7 +335,7 @@ function clamp255(x) { return x < 0 ? 0 : x > 255 ? 255 : x; }
 function captureVideoFrame(video) {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh || video.readyState < 2) return false;
-  const scale = Math.min(1, 854 / vw);
+  const scale = Math.min(1, 720 / vw); // engine is 720 wide; more is wasted work
   const w = Math.max(2, (Math.round(vw * scale) / 2) | 0) * 2;
   const h = Math.max(2, (Math.round(vh * scale) / 2) | 0) * 2;
   if (w !== capW || h !== capH) {
@@ -521,7 +544,7 @@ function pumpAudio() {
       S.worklet.port.postMessage(out);
       S._posted += out.length;
     }
-  });
+  }).catch(() => { S.audioInFlight = false; });
 }
 
 /* ------------------------------------------------------------------ */
@@ -537,11 +560,11 @@ function fetchFrame() {
     S.frameInFlight = false;
     if (m && m.buf) {
       const frame = new Uint8Array(m.buf);
-      try { S.renderer.present(frame); S.fpsFrames++; }
+      try { S.renderer.present(frame); if (S.playing) S.fpsFrames++; if (S.recording) drawRecordFrame(frame); }
       catch (e) { setRenderer('webgl2'); }
     }
     if (S.queuedRefresh) { S.queuedRefresh = false; fetchFrame(); }
-  });
+  }).catch((e) => { S.frameInFlight = false; console.error('frame request failed:', e); });
 }
 
 /* Live preview: reflect the latest settings/source on screen immediately,
@@ -554,8 +577,11 @@ function liveRefresh() {
   fetchFrame();
 }
 
+let lastTickTs = 0;
 function tick(ts) {
   requestAnimationFrame(tick);
+  const dt = lastTickTs ? Math.min(0.25, (ts - lastTickTs) / 1000) : 1 / 60;
+  lastTickTs = ts;
   if (!S.ready || !S.renderer) return;
   const now = ts / 1000;
   if (!S.nextDue) S.nextDue = now;
@@ -571,7 +597,6 @@ function tick(ts) {
   }
   pumpAudio();
 
-  const dt = 1 / 60;
   S.fpsTimer += dt;
   S.diagTimer += dt;
   if (S.fpsTimer >= 0.5) {
@@ -632,6 +657,7 @@ async function init() {
     status.textContent = '';
     $('#loading').style.display = 'none';
     requestAnimationFrame(tick);
+    $('#recBtn').disabled = false;
     if (S.pendingFile) {
       const f = S.pendingFile;
       S.pendingFile = null;
@@ -646,6 +672,94 @@ async function init() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Export: record the rendered output to a video file                  */
+/* ------------------------------------------------------------------ */
+/* Frames are drawn from the raw engine output (720x480) onto a dedicated
+ * canvas, so recording works identically on every display backend. When
+ * VHS audio FX is on, the processed audio is tapped into the recording
+ * via a MediaStreamDestination connected to the output worklet. */
+const recCanvas = document.createElement('canvas');
+recCanvas.width = W; recCanvas.height = H;
+const recCtx2d = recCanvas.getContext('2d');
+const recImg = recCtx2d.createImageData(W, H);
+
+function drawRecordFrame(bgr) {
+  const dst32 = new Uint32Array(recImg.data.buffer);
+  const n = W * H;
+  for (let i = 0, j = 0; i < n; i++, j += 3) {
+    dst32[i] = (255 << 24) | (bgr[j + 2] << 16) | (bgr[j + 1] << 8) | bgr[j];
+  }
+  recCtx2d.putImageData(recImg, 0, 0);
+}
+
+function updateRecBtn() {
+  const b = $('#recBtn');
+  b.textContent = S.recording ? 'Stop' : 'Record';
+  b.classList.toggle('recording', S.recording);
+}
+
+async function startRecording() {
+  if (S.recording || !S.ready) return;
+  if (!recCanvas.captureStream || typeof MediaRecorder === 'undefined') {
+    alert('Recording is not supported in this browser.');
+    return;
+  }
+  const mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4',
+    'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+    .find((m) => MediaRecorder.isTypeSupported(m));
+  if (!mime) { alert('No supported recording format in this browser.'); return; }
+  const tracks = [...recCanvas.captureStream(30).getVideoTracks()];
+  if (S.audioOn && S.actx && S.worklet) {
+    S.recDest = S.actx.createMediaStreamDestination();
+    S.worklet.connect(S.recDest);
+    tracks.push(...S.recDest.stream.getAudioTracks());
+  }
+  S.recChunks = [];
+  S.recMime = mime;
+  S.mediaRec = new MediaRecorder(new MediaStream(tracks), { mimeType: mime, videoBitsPerSecond: 6000000 });
+  S.mediaRec.ondataavailable = (e) => { if (e.data && e.data.size) S.recChunks.push(e.data); };
+  S.mediaRec.onstop = finishRecording;
+  S.mediaRec.start(250);
+  S.recording = true;
+  S.recStart = performance.now();
+  updateRecBtn();
+  const btn = $('#recBtn');
+  S.recTimer = setInterval(() => {
+    const sec = Math.floor((performance.now() - S.recStart) / 1000);
+    btn.textContent = 'Stop ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+  }, 250);
+}
+
+function stopRecording() {
+  if (!S.recording) return;
+  S.recording = false;
+  clearInterval(S.recTimer);
+  updateRecBtn();
+  if (S.recDest && S.worklet) {
+    try { S.worklet.disconnect(S.recDest); } catch (e) { /* ignore */ }
+    S.recDest = null;
+  }
+  try { S.mediaRec.stop(); } catch (e) { /* ignore */ }
+}
+
+function finishRecording() {
+  const type = (S.recMime || 'video/webm').split(';')[0];
+  const ext = type.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(S.recChunks, { type });
+  const name = 'vcr-sim-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.' + ext;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  S.mediaRec = null;
+  S.recChunks = [];
+}
+
 function wireUI() {
   $('#playBtn').addEventListener('click', () => {
     S.playing = !S.playing;
@@ -656,6 +770,7 @@ function wireUI() {
     S.nextDue = 0;
     liveRefresh();
   });
+  $('#recBtn').addEventListener('click', () => { if (S.recording) stopRecording(); else startRecording(); });
   $('#presetSel').addEventListener('change', (e) => { S.preset = e.target.value; restartEngine().then(() => liveRefresh()); });
   $('#genSel').addEventListener('change', (e) => { S.gen = +e.target.value; if (S.client && S.ready) S.client.setGen(S.gen); liveRefresh(); });
   $('#seedBtn').addEventListener('click', () => {
